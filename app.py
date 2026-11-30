@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import uuid
 from datetime import datetime
 from io import BytesIO
 from collections import Counter
@@ -72,6 +74,8 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE
 model = None
 diarizer = None
 _dll_directories = []
+analysis_jobs = {}
+analysis_jobs_lock = threading.Lock()
 
 
 def ffmpeg_path():
@@ -308,23 +312,25 @@ def build_report(payload):
     guide = document.add_paragraph("검토 기준: 욕설·모욕 표현, 성적 발언 의심, 위협성 표현, 법적 조치 언급, 반복 민원, 격앙·폭언 의심")
     guide.runs[0].italic = True
     guide.runs[0].font.color.rgb = RGBColor(110, 125, 140)
-    finding_table = document.add_table(rows=1, cols=3)
+    finding_table = document.add_table(rows=1, cols=4)
     finding_table.style = "Table Grid"
     finding_table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    for cell, label in zip(finding_table.rows[0].cells, ["시간", "유형", "검토 발언"]):
+    for cell, label in zip(finding_table.rows[0].cells, ["시간", "화자", "유형", "검토 발언"]):
         shade(cell, "123D73")
         set_cell(cell, label, bold=True, color=(255, 255, 255))
     if findings_list:
         for item in findings_list:
             cells = finding_table.add_row().cells
             set_cell(cells[0], item.get("time", "-"))
-            set_cell(cells[1], item.get("label", "검토 표현"), bold=True, color=(191, 78, 56))
-            set_cell(cells[2], item.get("text", ""))
+            set_cell(cells[1], item.get("speaker", "화자 미분리"), bold=True, color=(40, 112, 181))
+            set_cell(cells[2], item.get("label", "검토 표현"), bold=True, color=(191, 78, 56))
+            set_cell(cells[3], item.get("text", ""))
     else:
         cells = finding_table.add_row().cells
         set_cell(cells[0], "-")
-        set_cell(cells[1], "없음")
-        set_cell(cells[2], "규칙 기반 분석에서 검토 표현이 발견되지 않았습니다.")
+        set_cell(cells[1], "-")
+        set_cell(cells[2], "없음")
+        set_cell(cells[3], "규칙 기반 분석에서 검토 표현이 발견되지 않았습니다.")
 
     labels = ["욕설·모욕", "성적 발언", "위협성", "법적 조치", "반복 민원", "격앙 표현"]
     rule_labels = ["욕설·모욕 표현", "성적 발언 의심", "위협성 표현", "법적 조치 언급", "반복 민원", "격앙·폭언 의심"]
@@ -409,7 +415,7 @@ def build_hwp_report(payload):
         report_lines.extend(f"• {item}" for item in (payload.get("requests") or ["별도로 추출된 요청사항이 없습니다."]))
         report_lines.extend(["", "3. 특이표현 검토", "검토 기준: 욕설·모욕, 성적 발언, 위협성 표현, 법적 조치 언급, 반복 민원, 격앙·폭언"])
         if payload.get("findings"):
-            report_lines.extend(f"[{item.get('time', '-')}] {item.get('label', '검토 표현')} | {item.get('text', '')}" for item in payload["findings"])
+            report_lines.extend(f"[{item.get('time', '-')} · {item.get('speaker', '화자 미분리')}] {item.get('label', '검토 표현')} | {item.get('text', '')}" for item in payload["findings"])
         else:
             report_lines.append("검토 표현이 발견되지 않았습니다.")
         report_lines.extend(["", "4. 통화 전문"])
@@ -448,6 +454,7 @@ def build_hwpx_report(payload):
         document = HwpxBuilder(table_preset="corporate")
         document.add_header("화성시 AI 통화비서  |  분석 브리핑")
         document.add_footer("내부 검토용 · 원음 녹취와 대조 후 민원 대응 자료로 활용")
+        document.add_page_number()
         document.add_heading("화성시 AI 통화·회의 분석 보고서", level=1)
         document.add_paragraph(f"생성일시  {datetime.now().strftime('%Y.%m.%d %H:%M')}", text_color="#637B94", alignment="CENTER")
         transcript = payload.get("transcript", [])
@@ -462,11 +469,25 @@ def build_hwpx_report(payload):
         document.add_paragraph("검토 기준: 욕설·모욕, 성적 발언, 위협성 표현, 법적 조치 언급, 반복 민원, 격앙·폭언", italic=True, text_color="#637B94")
         findings_list = payload.get("findings") or []
         if findings_list:
-            document.add_table([["시간", "유형", "검토 발언"]] + [[item.get("time", "-"), item.get("label", "검토 표현"), item.get("text", "")] for item in findings_list], header_bg="#123D73", col_widths=[7000, 13000, 22500])
+            document.add_table(
+                [["시간", "화자", "유형", "검토 발언"]] + [[item.get("time", "-"), item.get("speaker", "화자 미분리"), item.get("label", "검토 표현"), item.get("text", "")] for item in findings_list],
+                header_bg="#123D73", col_widths=[6500, 9000, 11500, 15500],
+                cell_margin=(420, 420, 260, 260), page_break="CELL", repeat_header=True,
+            )
         else:
             document.add_paragraph("검토 표현이 발견되지 않았습니다.")
-        document.add_heading("4. 녹취 전문", level=2)
-        document.add_table([["시간", "화자", "발언"]] + [[row.get("time", "-"), row.get("speaker", "화자 미분리"), row.get("text", "")] for row in transcript], header_bg="#123D73", col_widths=[7000, 12000, 23500])
+        document.add_page_break()
+        transcript_chunks = [transcript[index:index + 12] for index in range(0, len(transcript), 12)] or [[]]
+        for page_index, chunk in enumerate(transcript_chunks, start=1):
+            heading = "4. 녹취 전문" if page_index == 1 else f"4. 녹취 전문 (계속 {page_index})"
+            document.add_heading(heading, level=2)
+            document.add_table(
+                [["시간", "화자", "발언"]] + [[row.get("time", "-"), row.get("speaker", "화자 미분리"), row.get("text", "")] for row in chunk],
+                header_bg="#123D73", col_widths=[7000, 12000, 23500],
+                cell_margin=(420, 420, 260, 260), page_break="CELL", repeat_header=True,
+            )
+            if page_index < len(transcript_chunks):
+                document.add_page_break()
         document.add_paragraph("※ AI 분석 결과는 담당자의 원문 녹취 검토를 거쳐 민원 대응 자료로 활용해야 합니다.", italic=True, text_color="#637B94")
         document.save(filename)
         result = BytesIO(Path(filename).read_bytes())
@@ -560,6 +581,58 @@ def analyze():
             os.unlink(temp_path)
         if os.path.exists(normalized_path):
             os.unlink(normalized_path)
+
+
+def run_queued_analysis(job_id, upload_path, filename):
+    """Keep long Whisper jobs out of the public tunnel's request lifetime."""
+    try:
+        with open(upload_path, "rb") as source:
+            response = app.test_client().post(
+                "/api/analyze",
+                data={"audio": (source, filename)},
+                content_type="multipart/form-data",
+            )
+        payload = response.get_json(silent=True)
+        with analysis_jobs_lock:
+            analysis_jobs[job_id] = (
+                {"status": "complete", "result": payload}
+                if response.status_code == 200 and payload
+                else {"status": "failed", "error": (payload or {}).get("error", "분석 결과를 읽지 못했습니다.")}
+            )
+    except Exception as error:
+        app.logger.exception("Queued audio analysis failed")
+        with analysis_jobs_lock:
+            analysis_jobs[job_id] = {"status": "failed", "error": f"분석 엔진 오류: {type(error).__name__} — {str(error)[:240]}"}
+    finally:
+        if os.path.exists(upload_path):
+            os.unlink(upload_path)
+
+
+@app.post("/api/queue")
+def queue_analysis():
+    audio = request.files.get("audio")
+    if not audio or not audio.filename:
+        return jsonify(error="음성 파일을 선택해 주세요."), 400
+    suffix = Path(audio.filename).suffix.lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        return jsonify(error="MP3, WAV, M4A, MP4 파일만 분석할 수 있습니다."), 400
+    handle, upload_path = tempfile.mkstemp(suffix=suffix)
+    os.close(handle)
+    audio.save(upload_path)
+    job_id = uuid.uuid4().hex
+    with analysis_jobs_lock:
+        analysis_jobs[job_id] = {"status": "processing"}
+    threading.Thread(target=run_queued_analysis, args=(job_id, upload_path, audio.filename), daemon=True).start()
+    return jsonify(job_id=job_id, status="processing"), 202
+
+
+@app.get("/api/queue/<job_id>")
+def queued_analysis_status(job_id):
+    with analysis_jobs_lock:
+        job = analysis_jobs.get(job_id)
+    if not job:
+        return jsonify(error="분석 작업을 찾을 수 없습니다."), 404
+    return jsonify(job)
 
 
 @app.post("/api/settings/hf-token")

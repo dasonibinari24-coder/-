@@ -108,10 +108,29 @@ audioInput.onchange = async () => {
   try {
     const form = new FormData();
     form.append("audio", file);
-    const response = await fetch("/api/analyze", { method: "POST", body: form });
-    const data = await response.json();
+    const response = await fetch("/api/queue", { method: "POST", body: form });
+    const raw = await response.text();
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new Error("분석 서버가 예상하지 못한 응답을 보냈습니다. 잠시 후 다시 시도해 주세요.");
+    }
     if (!response.ok) throw new Error(data.error || "분석 중 오류가 발생했습니다.");
-    show(data);
+    const jobId = data.job_id;
+    while (data.status === "processing") {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      const statusResponse = await fetch(`/api/queue/${jobId}`);
+      const statusRaw = await statusResponse.text();
+      try {
+        data = JSON.parse(statusRaw);
+      } catch {
+        throw new Error("분석 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+      }
+      if (!statusResponse.ok) throw new Error(data.error || "분석 상태 확인 중 오류가 발생했습니다.");
+    }
+    if (data.status === "failed") throw new Error(data.error || "분석 중 오류가 발생했습니다.");
+    show(data.result);
   } catch (error) {
     alert(error.message);
     processing.classList.add("hidden");
@@ -153,7 +172,6 @@ function show(data) {
   setWorkflow(4);
   ensureAssistantTools();
   updateBookmarks();
-  renderReviewWorkspace(data);
   const cards = document.querySelectorAll(".summary-card");
   cards[0].querySelector("h3").textContent = data.title;
   $("#summaryText").textContent = data.summary;
@@ -166,7 +184,7 @@ function show(data) {
   reviewPanel.querySelector(".badge").textContent = `${data.findings.length}건`;
   reviewPanel.querySelectorAll(".finding, .no-findings").forEach(element => element.remove());
   const reviewHtml = data.findings.length
-    ? data.findings.map(item => `<div class="finding ${item.label === "위협성 표현" ? "critical" : ""}"><time>${escapeHtml(item.time)}</time><div><strong>${escapeHtml(item.label)}</strong><p>${markReview(item.text)}</p>${item.corrections?.length ? `<small class="correction">AI 문맥 보정 후보: ${escapeHtml(item.corrections.join(", "))} <em>(원문 음성 확인 필요)</em></small>` : ""}</div></div>`).join("")
+    ? data.findings.map(item => `<div class="finding ${item.label === "위협성 표현" ? "critical" : ""}"><time>${escapeHtml(item.time)}</time><div><strong>${escapeHtml(item.label)}</strong><small class="finding-speaker">발언자: ${escapeHtml(item.speaker || "화자 미분리")}</small><p>${markReview(item.text)}</p>${item.corrections?.length ? `<small class="correction">AI 문맥 보정 후보: ${escapeHtml(item.corrections.join(", "))} <em>(원문 음성 확인 필요)</em></small>` : ""}</div></div>`).join("")
     : '<p class="no-findings">규칙 기반 분석에서 검토 표현이 발견되지 않았습니다.</p>';
   reviewPanel.querySelector("#viewAll").insertAdjacentHTML("beforebegin", reviewHtml);
   $(".word-cloud").innerHTML = data.keywords.map((word, index) => `<span class="w${(index % 9) + 1}">${escapeHtml(word)}</span>`).join("");
@@ -196,7 +214,7 @@ document.querySelectorAll("[data-copy]").forEach(button => {
 
 function reportHtml() {
   const rows = currentResult.transcript.map(item => `<tr><td>${escapeHtml(item.time)}</td><td>${escapeHtml(item.speaker || "화자 미분리")}</td><td>${escapeHtml(item.text)}</td></tr>`).join("");
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>통화 분석 보고서</title><style>body{font-family:'Malgun Gothic',sans-serif;line-height:1.65;padding:32px;color:#15283c}h1{font-size:22px}h2{font-size:16px;margin-top:28px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #b8c2cb;padding:8px;text-align:left;font-size:11pt}th{background:#eaf4ff}.note{color:#6b7280;font-size:10pt}</style></head><body><h1>${escapeHtml(currentResult.title)}</h1><p>통화 길이: ${escapeHtml(currentResult.duration)}</p><h2>AI 통화 요약</h2><p>${escapeHtml(currentResult.summary)}</p><h2>민원 요청사항</h2><ul>${currentResult.requests.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul><h2>검토 표현</h2><ul>${currentResult.findings.map(item => `<li>[${escapeHtml(item.time)}] ${escapeHtml(item.label)} — ${escapeHtml(item.text)}</li>`).join("") || "<li>발견되지 않음</li>"}</ul><h2>통화 전문</h2><table><thead><tr><th>시간</th><th>화자</th><th>발언</th></tr></thead><tbody>${rows}</tbody></table><p class="note">화자 표기는 화자 분리 엔진이 분석한 결과가 있을 때에만 사용해야 합니다. 현재 미분리 표기는 화자 신원이나 성별을 의미하지 않습니다.</p></body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>통화 분석 보고서</title><style>body{font-family:'Malgun Gothic',sans-serif;line-height:1.65;padding:32px;color:#15283c}h1{font-size:22px}h2{font-size:16px;margin-top:28px}table{width:100%;border-collapse:collapse}td,th{border:1px solid #b8c2cb;padding:8px;text-align:left;font-size:11pt}th{background:#eaf4ff}.note{color:#6b7280;font-size:10pt}</style></head><body><h1>${escapeHtml(currentResult.title)}</h1><p>통화 길이: ${escapeHtml(currentResult.duration)}</p><h2>AI 통화 요약</h2><p>${escapeHtml(currentResult.summary)}</p><h2>민원 요청사항</h2><ul>${currentResult.requests.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul><h2>검토 표현</h2><ul>${currentResult.findings.map(item => `<li>[${escapeHtml(item.time)} · ${escapeHtml(item.speaker || "화자 미분리")}] ${escapeHtml(item.label)} — ${escapeHtml(item.text)}</li>`).join("") || "<li>발견되지 않음</li>"}</ul><h2>통화 전문</h2><table><thead><tr><th>시간</th><th>화자</th><th>발언</th></tr></thead><tbody>${rows}</tbody></table><p class="note">화자 표기는 화자 분리 엔진이 분석한 결과일 뿐, 신원이나 성별을 의미하지 않습니다.</p></body></html>`;
 }
 
 function downloadReport() {
