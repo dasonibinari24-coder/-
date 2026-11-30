@@ -1,0 +1,11 @@
+{
+    email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+    encode zstd gzip
+    request_body {
+        max_size 500MB
+    }
+    reverse_proxy app:10000
+}

@@ -29,7 +29,8 @@ import matplotlib.pyplot as plt
 # Bundled resources are read-only in an installed executable; user settings stay
 # in LocalAppData so updates never overwrite the local Hugging Face token.
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
-DATA_ROOT = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HwaseongAICallMeetingAssistant"
+DATA_HOME = Path(os.environ.get("APP_DATA_DIR", os.environ.get("LOCALAPPDATA", str(Path.home()))))
+DATA_ROOT = DATA_HOME / "HwaseongAICallMeetingAssistant"
 DATA_ROOT.mkdir(parents=True, exist_ok=True)
 DIST = ROOT / "dist"
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".m4a", ".mp4"}
