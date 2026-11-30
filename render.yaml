@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: hwaseong-ai-call-assistant
+    runtime: docker
+    plan: starter
+    healthCheckPath: /

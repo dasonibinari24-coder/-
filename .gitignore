@@ -1,0 +1,5 @@
+.env
+__pycache__/
+.local-app-data/
+.server.out.log
+.server.err.log
